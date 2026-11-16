@@ -29,8 +29,6 @@
 //
 // SecureSocket
 //
-static const std::size_t s_maxInputBufferSize = 1024 * 1024;
-
 static const float s_retryDelay = 0.01f;
 
 struct Ssl
@@ -138,13 +136,12 @@ TCPSocket::JobResult SecureSocket::doRead()
   if (bytesRead > 0) {
     bool wasEmpty = (m_inputBuffer.getSize() == 0);
 
-    // slurp up as much as possible
+    // slurp up until OpenSSL wants more from the socket. stopping early can
+    // leave decrypted bytes inside OpenSSL, and on Windows FD_READ is only
+    // re-armed by recv(), so nothing would wake us to read the rest: the peer's
+    // send queue fills up and both sides time out the connection.
     do {
       m_inputBuffer.write(buffer, bytesRead);
-
-      if (m_inputBuffer.getSize() > s_maxInputBufferSize) {
-        break;
-      }
 
       status = secureRead(buffer, bufferSize, bytesRead);
       if (status < 0) {
