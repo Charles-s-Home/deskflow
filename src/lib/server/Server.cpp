@@ -605,19 +605,17 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
     m_active->enter(x, y, m_seqNum, m_primaryClient->getToggleMask(), forScreensaver);
 
     if (m_enableClipboard) {
-      // send the clipboard data to new active computer
       std::string firstData;
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
         std::string data = m_clipboards[id].m_clipboard.marshall();
-        // Hackity hackity hack
         if (data.size() > (m_maximumClipboardSize * 1024)) {
           continue;
         }
-        // no need to send the same data twice, e.g. macOS has just one clipboard
         if (id == 0) {
           firstData = std::move(data);
         } else if (data == firstData) {
           LOG_DEBUG("not sending clipboard %d to \"%s\", same as clipboard 0", id, getName(m_active).c_str());
+          m_active->setClipboardDirty(id, false);
           continue;
         }
         m_active->setClipboard(id, &m_clipboards[id].m_clipboard);
@@ -1603,18 +1601,31 @@ void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, u
     return;
   }
 
-  // got new data
   LOG_INFO("computer \"%s\" updated clipboard %d", clipboard.m_clipboardOwner.c_str(), id);
+  std::string prevData = std::move(clipboard.m_clipboardData);
   clipboard.m_clipboardData = data;
 
-  // tell all clients except the sender that the clipboard is dirty
   for (ClientList::const_iterator index = m_clients.begin(); index != m_clients.end(); ++index) {
     BaseClientProxy *client = index->second;
     client->setClipboardDirty(id, client != sender);
   }
 
-  // send the new clipboard to the active computer
   m_active->setClipboard(id, &clipboard.m_clipboard);
+
+  if (id == 0 && sender != m_primaryClient) {
+    for (ClipboardID other = 1; other < kClipboardEnd; ++other) {
+      ClipboardInfo &otherClipboard = m_clipboards[other];
+      if (otherClipboard.m_clipboardOwner == clipboard.m_clipboardOwner &&
+          otherClipboard.m_clipboardData == prevData && seqNum >= otherClipboard.m_clipboardSeqNum) {
+        Clipboard::copy(&otherClipboard.m_clipboard, &clipboard.m_clipboard);
+        otherClipboard.m_clipboardData = data;
+        for (ClientList::const_iterator index = m_clients.begin(); index != m_clients.end(); ++index) {
+          BaseClientProxy *client = index->second;
+          client->setClipboardDirty(other, client != sender && client != m_active);
+        }
+      }
+    }
+  }
 }
 
 void Server::onScreensaver(bool activated)
